@@ -120,6 +120,13 @@ class autostructure_opt:
 
 
     def cost_function(self,lambda_array):
+        
+        #this allows for the stopping of the script
+        #by keyboard interrupt.
+        status = os.system('sleep 1')
+        if status == 2:
+            raise KeyboardInterrupt
+        
         self.runAutostructure(lambda_array)
         self.getLevels()
         num = len(self.nist_data_energies)
@@ -179,6 +186,13 @@ class autostructure_opt:
     def getBindingEnergy(self):
         #this is not particularly good coding
         #the binding is also not always there if there are other sized systems./
+            
+        #this allows for the stopping of the script
+        #by keyboard interrupt.
+        status = os.system('sleep 1')
+        if status == 2:
+            raise KeyboardInterrupt
+        
         os.system('tail -n 1 LEVELS > bind.dat')
         data = np.loadtxt('bind.dat')
         self.bindingEnergy = data[-1]
