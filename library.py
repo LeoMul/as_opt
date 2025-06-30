@@ -1,0 +1,281 @@
+import numpy as np 
+import os 
+import scipy as scipy 
+
+class Input:
+    def __init__(self,
+                 path_to_nist_data = '',
+                 total_lam = 6,
+                 orbital_indices_to_be_optimized = [0,1,2],
+                 starting_point_lamda=[1,1,1],
+                 remaining_lambda=[1,1,1],
+                 old_das = '',
+                 ic = False,
+                 num_levels_in_as = 1,
+                 num_csf_in_as = 1
+                 ):
+        
+        self.path_to_nist_data = path_to_nist_data
+        self.total_lam = total_lam
+        self.orbital_indices_to_be_optimized = orbital_indices_to_be_optimized
+        self.starting_point_lamda = starting_point_lamda
+        self.remaining_lambda = remaining_lambda
+        self.old_das = old_das
+        self.ic = ic
+        self.num_levels_in_as = num_levels_in_as
+        self.num_csf_in_as = num_csf_in_as
+
+class autostructure_opt:
+    def __init__(self,
+                 path_to_nist_data,
+                 total_lam,
+                 orbital_indices_to_be_optimized,
+                 starting_point_lamda,
+                 remaining_lambda,
+                 old_das,
+                 ic,
+                 num_levels_in_as,
+                 num_csf_in_as
+                 ):
+        nist = np.loadtxt(path_to_nist_data)
+        
+        try:
+            self.nist_data_energies = nist[:,0]
+            self.nist_data_lv       = nist[:,1]
+        except:
+            print('nist vector is probably of length 1 - make this better in future')
+            self.nist_data_energies = np.array([nist[0]])
+            self.nist_data_lv       = np.array([nist[1]])
+
+        
+        self.total_lam = total_lam
+        self.orbital_indices_to_be_optimized = orbital_indices_to_be_optimized
+        self.starting_point_lamda = starting_point_lamda
+        self.lambda_array = []
+        self.remaining_lambda = remaining_lambda
+        self.energies = []
+        self.lv = []
+        self.chisq = 0.0
+        self.ic = ic
+        self.num_levels_in_as = num_levels_in_as
+        self.num_csf_in_as = num_csf_in_as
+
+        old_das = open(old_das,'r')
+        old_das_lines = old_das.readlines()
+        old_das.close()
+
+        self.das_lines = old_das_lines
+
+
+    def write_das(self,lambda_array):
+        f = open('das_test','w')
+
+        for line in self.das_lines:
+            f.write(line)
+            if line.split()[0] == '&SMINIM':
+                break
+
+        lambda_string = ''
+        counter = 0
+        second_counter = 0
+
+        lambda_string = '{:10.8f}  \n'
+        for ii in range(0,len(lambda_array)+len(self.remaining_lambda)):
+            #print(ii)
+            if ii in self.orbital_indices_to_be_optimized:
+                #print(ii,'hello')
+
+                f.write(lambda_string.format(lambda_array[counter]))
+                counter += 1
+            else:
+                #lambda_string = str(self.remaining_lambda[second_counter]) +'\n'
+                if len(self.remaining_lambda) > 0:
+                    f.write(lambda_string.format(self.remaining_lambda[second_counter]))
+                    second_counter += 1
+
+        f.write('&SRADWIN &END\n')
+
+        f.close()
+
+    def runAutostructure(self,lambda_array):
+        self.write_das(lambda_array)
+        os.system('auto_lap < das_test')
+
+    def getLevels(self):
+        self.lv,self.energies = self.read_oic_for_energies_and_lv()
+
+
+
+    #def run_autostructure_get_energies(self,lambda_array):
+    #    self.write_das(lambda_array)
+    #    os.system('autostructure < das_test')
+    #    self.lv,self.energies = self.read_oic_for_energies_and_lv()
+    #    self.getBindingEnergy()
+    #    #print(self.lv)
+    
+    def costFunctionBinding(self,lambda_array):
+        self.runAutostructure(lambda_array)
+        self.getBindingEnergy()
+        return self.bindingEnergy
+
+
+    def cost_function(self,lambda_array):
+        self.runAutostructure(lambda_array)
+        self.getLevels()
+        num = len(self.nist_data_energies)
+        
+        chisq = np.zeros(num)
+
+        #this is very ugly
+        #might save some tine on doing a sort and then binary search? 
+        #the code is still mostly limited by the diagonalisation in autostructure
+        #but.. if this was sped up by say mpi.. this would become the bottleneck.
+        #to be thought about. L.
+        for (index,lv) in enumerate(self.nist_data_lv):
+            #print('nist',lv)
+            for (as_index,lv_as) in enumerate(self.lv):
+                #print('as',lv_as,as_index,self.energies[as_index])
+                if int(lv_as) == int(lv):
+                    chisq[index] = self.nist_data_energies[index] - self.energies[as_index]
+                    if (self.nist_data_energies[index]!= 0):
+                        chisq[index] /= self.nist_data_energies[index]
+                    #print(lv_as,self.energies[as_index],lv,self.nist_data_energies[index])
+        chisq = np.power(chisq,2)
+        chisq = np.sum (chisq )
+
+        self.chisq = chisq
+        self.lambda_array = lambda_array
+        print(chisq)
+        return chisq
+    
+
+
+    def read_oic_for_energies_and_lv(self):
+
+        #this is ugly, however it is fast.
+        #given this function is called at every 
+        #optimization iteration, I am willing to
+        #sacrifice some beauty here.
+
+    #format string in as for oic output is
+    #10240 FORMAT(7I5,F15.6,I10)
+    #for this routine i modified it to: 
+    #10240 FORMAT(7(I5,1X),F15.6,I10)
+    #better solution is a fortran format read using the 
+    #fortranformat package.
+        
+        levels_lv = np.loadtxt('oic',
+                               skiprows=self.num_csf_in_as+7,
+                               max_rows=self.num_levels_in_as,
+                               usecols =(1,7)
+                               )
+        #print(self.num_csf_in_as)
+        lv = levels_lv[:,0]
+        energies = levels_lv[:,1]
+        #print(energies)
+        #print(energies)
+        return lv,energies
+
+    def getBindingEnergy(self):
+        #this is not particularly good coding
+        #the binding is also not always there if there are other sized systems./
+        os.system('tail -n 1 LEVELS > bind.dat')
+        data = np.loadtxt('bind.dat')
+        self.bindingEnergy = data[-1]
+        print(self.bindingEnergy)
+
+
+
+    
+
+
+
+def get_energies(ic):
+    if ic:
+        terms_data = np.loadtxt('LEVELS',skiprows=1)
+        terms_data_energies = terms_data [:,6]
+    else:
+        terms_data = np.loadtxt('TERMS',skiprows=1)
+        terms_data_energies = terms_data [:,5]
+    #print(terms_data_energies)
+    return terms_data_energies[0:-1]
+
+def as_run_get_energies(lambda_array,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters):
+    write_das(lambda_array,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters)
+    #print('running as')
+    os.system('auto_lap < das_test')
+    energies = get_energies()
+    return energies
+
+def chisq(energies,nist_data):
+
+    num = len(nist_data)
+    weights = np.ones(num)
+    weights[0] = 10000
+    return np.sum ( np.power((energies[0:num] - nist_data[:])*weights,2))
+
+def min(lambda_array,nist_data,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters):
+    energies = as_run_get_energies(lambda_array,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters)
+    #print(energies)
+    chi = chisq(energies,nist_data)
+    #print(chi)
+    #print(lambda_array,chi)
+    return chi
+
+
+
+
+def write_das(  
+              lambda_array,
+              old_das_lines,
+              orbital_indices_to_be_optimized,
+              remaining_lambda_parameters
+              ):
+    
+
+
+
+    f = open('das_test','w')
+
+    for line in old_das_lines:
+        f.write(line)
+        if line.split()[0] == '&SMINIM':
+            break
+
+    lambda_string = ''
+    counter = 0
+    second_counter = 0
+
+    for ii in range(0,len(lambda_array)+len(remaining_lambda_parameters)):
+        if ii in orbital_indices_to_be_optimized:
+            lambda_string += str(lambda_array[counter]) +' '
+            counter += 1
+        else:
+            lambda_string += str(remaining_lambda_parameters[second_counter]) +' '
+            second_counter += 1
+    
+    lambda_string += '\n'
+
+    f.write(lambda_string)
+    f.write('&SRADWIN &END\n')
+
+    f.close()
+
+
+def optimize(x0,
+             nist_data,
+             base_das,
+             orbital_indices_to_be_optimized,
+             remaining_lambda_parameters
+             ):
+    
+    old_das = open(base_das,'r')
+    old_das_lines = old_das.readlines()
+    old_das.close()
+
+    x = scipy.optimize.minimize(min,x0, options={'eps':0.01},args=(nist_data,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters), method = 'Nelder-Mead')
+
+    #print(x)
+
+    return x
+
