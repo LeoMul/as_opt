@@ -30,8 +30,8 @@ def main(input:Input):
     
     bounds = []
     for ii in range(0,len(run.orbital_indices_to_be_optimized)):
-        bounds.append((0.0,np.inf))
-
+#        bounds.append((0.0,np.inf))
+        bounds.append((0.7,1.35))
     
     if not(args.min):
     
@@ -53,7 +53,7 @@ def main(input:Input):
                                            )
         
     print(optimized_as_run)
-    
+    save_das()
 
 
 if (not args.json) and (not args.min):

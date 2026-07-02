@@ -2,6 +2,8 @@ import numpy as np
 import os 
 import scipy as scipy 
 
+tolerance = 2e-2
+
 class Input:
     def __init__(self,
                  path_to_nist_data = '',
@@ -56,6 +58,7 @@ class autostructure_opt:
         self.energies = []
         self.lv = []
         self.chisq = 0.0
+        self.old_chisq = np.inf
         self.ic = ic
         self.num_levels_in_as = num_levels_in_as
         self.num_csf_in_as = num_csf_in_as
@@ -71,10 +74,12 @@ class autostructure_opt:
         f = open('das_test','w')
 
         for line in self.das_lines:
-            f.write(line)
             if line.split()[0] == '&SMINIM':
                 break
+            f.write(line)
 
+        f.write(' &SRADCON MENG=-5  EMIN=0 EMAX=3 &END\n')
+        f.write(line)
         lambda_string = ''
         counter = 0
         second_counter = 0
@@ -94,12 +99,11 @@ class autostructure_opt:
                     second_counter += 1
 
         f.write('&SRADWIN &END\n')
-
         f.close()
 
     def runAutostructure(self,lambda_array):
         self.write_das(lambda_array)
-        os.system('auto_lap < das_test')
+        os.system('~/autostructureFork/numElecRadalOverride/asdeck30_lap_nelechack_cont.x  < das_test')
 
     def getLevels(self):
         self.lv,self.energies = self.read_oic_for_energies_and_lv()
@@ -134,25 +138,39 @@ class autostructure_opt:
         chisq = np.zeros(num)
 
         #this is very ugly
-        #might save some tine on doing a sort and then binary search? 
+        #might save some time on doing a sort and then binary search? 
         #the code is still mostly limited by the diagonalisation in autostructure
         #but.. if this was sped up by say mpi.. this would become the bottleneck.
         #to be thought about. L.
         for (index,lv) in enumerate(self.nist_data_lv):
+            weight = 1.0 
+            #print(index,lv)
+            if (self.nist_data_energies[index] == 0.000):
+                weight = 1e6
+                #print(weight)
             #print('nist',lv)
             for (as_index,lv_as) in enumerate(self.lv):
                 #print('as',lv_as,as_index,self.energies[as_index])
                 if int(lv_as) == int(lv):
-                    chisq[index] = self.nist_data_energies[index] - self.energies[as_index]
-                    if (self.nist_data_energies[index]!= 0):
-                        chisq[index] /= self.nist_data_energies[index]
-                    #print(lv_as,self.energies[as_index],lv,self.nist_data_energies[index])
+                    chisq[index] = (self.nist_data_energies[index] - self.energies[as_index])*weight
+                    #print('hello',self.energies[as_index])
+
+                    #if (self.nist_data_energies[index] != 0):
+                    #    chisq[index] /= self.nist_data_energies[index]
+                    print(lv_as,self.energies[as_index],lv,self.nist_data_energies[index])
         chisq = np.power(chisq,2)
+        print(chisq)
         chisq = np.sum (chisq )
 
         self.chisq = chisq
         self.lambda_array = lambda_array
         print(chisq)
+        #import sys
+        #if (self.chisq < tolerance):
+        #    sys.exit()
+            
+        self.old_chisq = chisq
+        
         return chisq
     
 
@@ -217,7 +235,7 @@ def get_energies(ic):
 def as_run_get_energies(lambda_array,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters):
     write_das(lambda_array,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters)
     #print('running as')
-    os.system('auto_lap < das_test')
+    os.system('~/autostructureFork/numElecRadalOverride/asdeck30_lap_nelechack_cont.x  < das_test')
     energies = get_energies()
     return energies
 
@@ -225,7 +243,12 @@ def chisq(energies,nist_data):
 
     num = len(nist_data)
     weights = np.ones(num)
-    weights[0] = 10000
+    #weights[0] = 10000
+    for ii in range(0,len(nist_data)):
+        print(nist_data[ii,0])
+        if nist_data[ii,0] == 0.0:
+            weights[ii] = 1e8
+            print(ii)
     return np.sum ( np.power((energies[0:num] - nist_data[:])*weights,2))
 
 def min(lambda_array,nist_data,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters):
@@ -271,7 +294,6 @@ def write_das(
     lambda_string += '\n'
 
     f.write(lambda_string)
-    f.write('&SRADWIN &END\n')
 
     f.close()
 
@@ -293,3 +315,12 @@ def optimize(x0,
 
     return x
 
+def save_das():
+    import datetime
+    import os  
+    now = datetime.datetime.now()
+    now = str(now).replace(' ','')
+    os.system('cp das_test das_{}{}'.format('autoOptDas',now))
+
+    
+    return 0
