@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/Users/leomulholland/miniforge3/bin/python3.12
 import sys
 import os 
 import json 
@@ -30,8 +30,8 @@ def main(input:Input):
     
     bounds = []
     for ii in range(0,len(run.orbital_indices_to_be_optimized)):
-#        bounds.append((0.0,np.inf))
-        bounds.append((0.7,1.35))
+        bounds.append((0.0,np.inf))
+#        bounds.append((0.7,1.35))
     
     if not(args.min):
     
@@ -39,7 +39,7 @@ def main(input:Input):
                                                    run.cost_function,
                                                    run.starting_point_lamda, 
                                                    options={'eps':0.01},
-                                                   method = 'Nelder-Mead',
+                                                   method = 'L-BFGS-B',
                                                    bounds = bounds
                                                    )
     else:

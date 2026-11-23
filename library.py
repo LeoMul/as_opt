@@ -62,6 +62,8 @@ class autostructure_opt:
         self.ic = ic
         self.num_levels_in_as = num_levels_in_as
         self.num_csf_in_as = num_csf_in_as
+        
+        self.initial_run = True
 
         old_das = open(old_das,'r')
         old_das_lines = old_das.readlines()
@@ -103,10 +105,11 @@ class autostructure_opt:
 
     def runAutostructure(self,lambda_array):
         self.write_das(lambda_array)
-        os.system('~/autostructureFork/numElecRadalOverride/asdeck30_lap_nelechack_cont.x  < das_test')
+        os.system('~/autostructureFork/numElecRadalOverride/asdeck30_lap_nelechack_cont.x  < das_test &> aserr')
 
     def getLevels(self):
-        self.lv,self.energies = self.read_oic_for_energies_and_lv()
+        self.lv,self.energies,self.gweight,self.ebind,self.e1  = self.read_oic_for_energies_and_lv()
+        #print(self.ebind,self.e1)
 
 
 
@@ -124,7 +127,9 @@ class autostructure_opt:
 
 
     def cost_function(self,lambda_array):
-        
+        print(30*'-')
+
+        print('Cost iter: ')
         #this allows for the stopping of the script
         #by keyboard interrupt.
         status = os.system('sleep 1')
@@ -133,8 +138,14 @@ class autostructure_opt:
         
         self.runAutostructure(lambda_array)
         self.getLevels()
+        self.getBindingEnergy()
+        if self.initial_run:
+            self.initial_binding_energy = self.bindingEnergy
+            print( len(self.ebind), len(self.gweight))
+            self.initial_average_energy = np.average(self.ebind,weights=self.gweight)
+            print(self.initial_average_energy)
         num = len(self.nist_data_energies)
-        
+                
         chisq = np.zeros(num)
 
         #this is very ugly
@@ -142,6 +153,8 @@ class autostructure_opt:
         #the code is still mostly limited by the diagonalisation in autostructure
         #but.. if this was sped up by say mpi.. this would become the bottleneck.
         #to be thought about. L.
+        print('Levels differencing: ')
+        print(self.nist_data_lv)
         for (index,lv) in enumerate(self.nist_data_lv):
             weight = 1.0 
             #print(index,lv)
@@ -157,49 +170,82 @@ class autostructure_opt:
 
                     #if (self.nist_data_energies[index] != 0):
                     #    chisq[index] /= self.nist_data_energies[index]
-                    print(lv_as,self.energies[as_index],lv,self.nist_data_energies[index])
+                    print('{:5} {:10.8f} {:5} {:10.8f}'.format(lv_as,self.energies[as_index],lv,self.nist_data_energies[index]))
+        self.avE = np.average(self.ebind,weights=self.gweight)
+
+        print(" New bind, old bind:")
+        print('{:10.8f} {:10.8f}'.format(self.bindingEnergy,self.initial_binding_energy))
+        print(" New AL, old AL:")
+        print('{:10.8f} {:10.8f}'.format(self.avE,self.initial_average_energy))
         chisq = np.power(chisq,2)
-        print(chisq)
+        #print(chisq)
         chisq = np.sum (chisq )
+        print('Level ChiSQ: {:14.8e}'.format(chisq))
+        
+        bindchisq = self.bindingEnergy/np.abs(self.initial_binding_energy)
+        print('Bind  ChiSQ: {:14.8e}'.format(bindchisq))
+        tracechisq = self.avE /np.abs(self.initial_average_energy)
+        print('Trace  ChiSQ: {:14.8e}'.format(tracechisq))
+
+
+        chisq =  chisq + bindchisq + tracechisq
+        chisq = tracechisq
+        print('Total ChiSQ: {:14.8e}'.format(chisq))
 
         self.chisq = chisq
         self.lambda_array = lambda_array
+        
         print(chisq)
         #import sys
         #if (self.chisq < tolerance):
         #    sys.exit()
-            
+        if self.initial_run:
+            print('setting initial data')
+            self.initial_data = [self.chisq, self.energies, self.bindingEnergy]
         self.old_chisq = chisq
+        
+        self.initial_run = False 
         
         return chisq
     
 
 
     def read_oic_for_energies_and_lv(self):
+        from read_oic import read_oic
 
-        #this is ugly, however it is fast.
-        #given this function is called at every 
-        #optimization iteration, I am willing to
-        #sacrifice some beauty here.
+        lv, energies, gweight, ebind, e1, ierr = read_oic('oic',
+                                      self.num_csf_in_as + 7,
+                                      self.num_levels_in_as)
+        #print('hello',lv, energies)
+        if ierr != 0:
+            raise IOError(f"read_oic failed with ierr={ierr}")
+        return lv, energies, gweight, ebind, e1
 
-    #format string in as for oic output is
-    #10240 FORMAT(7I5,F15.6,I10)
-    #for this routine i modified it to: 
-    #10240 FORMAT(7(I5,1X),F15.6,I10)
-    #better solution is a fortran format read using the 
-    #fortranformat package.
-        
-        levels_lv = np.loadtxt('oic',
-                               skiprows=self.num_csf_in_as+7,
-                               max_rows=self.num_levels_in_as,
-                               usecols =(1,7)
-                               )
-        #print(self.num_csf_in_as)
-        lv = levels_lv[:,0]
-        energies = levels_lv[:,1]
-        #print(energies)
-        #print(energies)
-        return lv,energies
+#    def read_oic_for_energies_and_lv(self):
+#
+#        #this is ugly, however it is fast.
+#        #given this function is called at every 
+#        #optimization iteration, I am willing to
+#        #sacrifice some beauty here.
+#
+#    #format string in as for oic output is
+#    #10240 FORMAT(7I5,F15.6,I10)
+#    #for this routine i modified it to: 
+#    #10240 FORMAT(7(I5,1X),F15.6,I10)
+#    #better solution is a fortran format read using the 
+#    #fortranformat package.
+#        
+#        levels_lv = np.loadtxt('oic',
+#                               skiprows=self.num_csf_in_as+7,
+#                               max_rows=self.num_levels_in_as,
+#                               usecols =(1,7)
+#                               )
+#        #print(self.num_csf_in_as)
+#        lv = levels_lv[:,0]
+#        energies = levels_lv[:,1]
+#        #print(energies)
+#        #print(energies)
+#        return lv,energies
 
     def getBindingEnergy(self):
         #this is not particularly good coding
@@ -211,10 +257,14 @@ class autostructure_opt:
         if status == 2:
             raise KeyboardInterrupt
         
-        os.system('tail -n 1 LEVELS > bind.dat')
-        data = np.loadtxt('bind.dat')
-        self.bindingEnergy = data[-1]
-        print(self.bindingEnergy)
+        #os.system('tail -n 1 LEVELS > bind.dat')
+        os.system('grep "E1/RY=" oic > bind.dat')
+        #data = np.loadtxt('bind.dat')
+        ff = open('bind.dat','r')
+        xx = float(ff.readline().split()[-1])
+        ff.close()
+        self.bindingEnergy = xx
+        #print(self.bindingEnergy)
 
 
 
@@ -309,7 +359,13 @@ def optimize(x0,
     old_das_lines = old_das.readlines()
     old_das.close()
 
-    x = scipy.optimize.minimize(min,x0, options={'eps':0.01},args=(nist_data,old_das_lines,orbital_indices_to_be_optimized,remaining_lambda_parameters), method = 'Nelder-Mead')
+    x = scipy.optimize.minimize(min,
+                                x0, 
+                                options={'eps':0.01},
+                                args=(nist_data,old_das_lines,
+                                      orbital_indices_to_be_optimized,
+                                      remaining_lambda_parameters), 
+                                method = 'Nelder-Mead')
 
     #print(x)
 
